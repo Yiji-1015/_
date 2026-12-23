@@ -1,87 +1,105 @@
-# 8교시 · 통합 ETL 파이프라인 정리
+# 네이버 스토어 상품 ETL Pipeline 구상
 
-> 1~7교시에서 만든 모듈(추출 → 스키마 → 관계형 적재 → 임베딩 → 벡터 적재 → 증분 → 검증)을
-> 하나의 `run_pipeline()`으로 연결하고, 모든 검사를 통과한 경우에만 학습 후보 데이터를 내보낸다.
+> 8교시(통합 ETL 파이프라인)에서 익힌 구조를 네이버 스토어 상품 수집 프로젝트에 적용한 **구상 문서**다.
+> 프롬프트 7번에 따라 아직 스크립트는 작성하지 않았다. 구상이 확정되면 구현한다.
 
-## 1. 목표
-- 앞 교시의 함수를 **다시 구현하지 않고 호출만** 해서 전체 흐름을 완성한다.
-- 실패하거나 오프라인 모드면 **최종 Export를 하지 않는다**.
-- 결과물은 항상 `quality_status=review_required`, `training_approved=false` 상태로 넘긴다. (사람의 승인 전까지 학습 사용 금지)
+## 0. 작업 프롬프트
+1. 지금 나는 python 스크립트로 네이버의 네이버스토어에 있는 상품들을 스크래핑해서 db에 적재하는 ETL의 pipeline을 구축하려고 한다.
+2. 먼저 폴더 구조는 이렇게 할 것이다. etl/main.py, etl/service/e.py, etl/service/t.py ....
+3. 여기서 우선 수집을 담당하는 e.py를 작성하고 전체 흐름 구조를 호출하는 main.py를 작성한다. 나머지 패키지 및 스크립트는 아직 보류해라.
+4. 적재해야 할 db는 postgresql이고 pgvector도 함께 사용할 것이다. db명은 Adb이고 적재할 테이블들은 Btable, Ctable, Dtable이다. 관련된 sql도 작성해라.
+5. 즉, db 먼저 구축하고 그다음 네이버 스토어에 있는 웹 상품 내용을 수집하는 파이프라인을 작성한다.
+6. 정보가 더 필요하면 나한테 물어봐라.
+7. 아직 바로 스크립트 작성하지 말고 현재까지 내용을 토대로 etl pipeline 프로젝트를 구상하라. 구상이 완료되면 그때 구현하겠다.
 
-## 2. 파일 구성
-| 파일 | 역할 |
-|---|---|
-| `main.py` | 실행 진입점 (`common.cli.main('run')` 호출) |
-| `pipeline.py` | `run_pipeline()` 전체 흐름, `export_review()`, `verify_export()` |
-| `bean_export.py` | Dry Bean 학습용 CSV 머리글 생성 |
-| `verify_outputs.py` | 실행이 끝난 뒤 파일·실제 DB·벡터를 다시 검증 |
-
-## 3. 파이프라인 단계 (`run_pipeline`)
-| 단계 | 내용 | 사용 모듈 |
+## 1. 이번 단계 범위
+| 구분 | 이번에 함 | 보류 |
 |---|---|---|
-| [01] Input inspection | 입력 파일 검사, 행 준비, 증분 계획 수립 | 1교시 `extractor`, 3교시 `transformer`, 6교시 `incremental_loader` |
-| (offline) | DB·모델 없이 품질 리포트만 만들고 `status=offline_only`로 종료 | 7교시 `validator` |
-| [02] Database schema | DB 연결, 스키마 준비 | 2교시 `schema_manager` |
-| [03] Relational loading | 관계형 테이블 적재 → **TODO 08-01** | 3교시 `relational_loader` |
-| [04] E5 model and preview | 임베딩 모델 로드, 미리보기 | 4교시 `embedding` |
-| [05] Vector loading | 문서 청크 벡터 적재 → **TODO 08-02**, 실제 검색 실행 | 5교시 `vector_loader` |
-| [06] Incremental & replay | 같은 데이터를 다시 적재해도 결과(벡터 지문)가 그대로인지 확인 (멱등성) | 6교시 |
-| [07] Quality checks | 품질 검사, 롤백 테스트, `validation_results.csv` 작성 | 7교시 `validator` |
-| [08] Export | 입력이 실행 중 바뀌지 않았는지 재확인 → `export_review/` 생성 및 검증 | `pipeline.export_review` |
+| DB | Adb 생성, pgvector 활성화, Btable·Ctable·Dtable 생성 SQL | 인덱스 튜닝 |
+| E (수집) | `service/e.py` | |
+| T (변환) | | `service/t.py` |
+| L (적재) | | `service/l.py` |
+| 흐름 | `main.py` (E 호출, T·L은 `not_run`으로 표시) | 스케줄링 |
 
-### Export 안전장치
-1. `quality['technical_complete']`가 아니면 차단
-2. `export_pending/`에 먼저 쓰고, `verify_export()` 통과 후에만 `export_review/`로 이름 변경
-3. `dataset_manifest.json`에 모든 전달 파일의 SHA-256을 기록하고 다시 대조
-4. Dry Bean은 `mapped_records.jsonl` 13,611행, `sample_id`가 1~13,611 순서인지 확인
-
-## 4. 구현한 TODO
-```python
-# 08-01 · pipeline.py : 3교시 관계형 Loader 재사용
-rel = loader.load_relational(conn, rows, config['level'])
-
-# 08-02 · pipeline.py : 4교시 모델 계약(contract, key)을 5교시 Vector Loader와 공유
-embedding = vec.load_embeddings(conn, rows, model, contract, key, config['batch_size'])
-
-# 08-03 · bean_export.py : 입력 목록을 바꾸지 않고 새 목록 맨 뒤에 target 추가 (16 + 1 = 17열)
-def header(fields):
-    return [*fields, 'target']
+## 2. 폴더 구조
 ```
-- 08-03에서 `fields.append('target')`을 쓰면 원본 `FIELDS`가 바뀌어 다른 곳의 검증이 깨진다 → 새 목록을 만든다.
-- `sample_id`와 원래 `Class`는 넣지 않는다. 정답이 입력 열로 새지 않게 하기 위해서다.
-
-## 5. 실행 순서
-```bash
-# 0) 진행 상황 확인 (1~7교시 TODO가 먼저 완료돼야 실제 실행 가능)
-python check_progress.py --through 8
-
-# 1) Iris 먼저: 실행 → 검증
-python 08_etl_pipeline/main.py --confirm-use-rights
-python 08_etl_pipeline/verify_outputs.py --confirm-use-rights
-
-# 2) Dry Bean: 실행 → 검증 (Iris와 순서를 섞지 않기)
-python 08_etl_pipeline/main.py --config project.drybean.json --confirm-use-rights
-python 08_etl_pipeline/verify_outputs.py --config project.drybean.json --confirm-use-rights
-
-# DB/E5가 준비되지 않은 경우: 파일 기반 예행연습
-python day04_demo.py run --offline --config project.drybean.json
-python dry_bean.py preview
-python dry_bean.py verify
+etl/
+├── main.py              # 전체 흐름 호출 (8교시 run_pipeline 역할)
+├── service/
+│   ├── __init__.py
+│   ├── e.py             # 수집 (이번 단계)
+│   ├── t.py             # 변환 (보류)
+│   └── l.py             # 적재 (보류)
+├── sql/
+│   ├── 01_create_db.sql     # CREATE DATABASE Adb
+│   ├── 02_enable_vector.sql # CREATE EXTENSION vector
+│   └── 03_schema.sql        # Btable, Ctable, Dtable
+├── outputs/
+│   └── run_<실행ID>/        # 원본 수집 결과(raw.jsonl), report.json
+├── .env.example         # DB 접속 정보 (비밀번호는 .env에만)
+└── requirements.txt
 ```
 
-## 6. 결과 확인
-1. `08_etl_pipeline/outputs/latest_attempt.json`의 `folder`로 이동
-2. `etl_report.json`에서 다음 세 가지 확인
-   - `status = completed`
-   - `quality.technical_complete = true`
-   - `replay.passed = true`
-3. `export_review/` 안의 전달 파일
-   - `mapped_records.jsonl` (13,611행)
-   - `day28/dry_bean.csv`, `day28/duplicate_pairs.csv`, `day28/day28_manifest.json`, `day28/README.md`
-   - `dataset_manifest.json`
-4. 원본 13,611행과 학습 후보 13,543행의 차이(68행)는 `duplicate_pairs.csv`로 설명한다.
+## 3. 8교시에서 가져온 설계 원칙
+| 8교시에서 배운 것 | 이 프로젝트에 적용 |
+|---|---|
+| `run_pipeline`은 각 모듈을 **호출만** 한다 | `main.py`는 `e.extract()`, `t.transform()`, `l.load()`를 순서대로 부르기만 한다 |
+| 원천 파일 SHA-256 기록 | 수집 원본을 가공 없이 `raw.jsonl`로 저장하고 해시를 남긴다 |
+| 재실행 시 신규 0 (멱등성) | 자연키(`store_id + product_no`)와 `ON CONFLICT DO NOTHING`으로 중복 적재를 막는다 |
+| 실행 ID와 단계별 건수 기록 | `run_id`를 모든 산출물·스냅샷에 남기고, 시도·성공·건너뜀 건수를 `report.json`에 기록한다 |
+| 실패하면 다음 단계 차단, 실행 안 한 단계는 `not_run` | 수집이 실패하면 적재하지 않는다. 보류된 T·L은 `not_run`으로 표시한다 |
+| 임베딩 모델 계약(`model_key`) | Dtable에 모델명·차원을 함께 저장해 다른 모델 벡터와 섞이지 않게 한다 |
 
-## 7. 자주 틀리는 부분
-- 최신 실행이 실패했다면 먼저 그 실행의 `etl_report.json`을 확인한다.
-- 파일만 검사한 결과(`--files-only`, offline)를 실제 DB 적재 성공으로 적지 않는다. 실행하지 않은 단계는 `not_run`으로 남긴다.
-- 문서(`reports/dataset_handover.docx`)의 수치·상태·실행 ID를 실제 `etl_report.json`과 맞춘다.
+## 4. DB 설계 (안)
+- DB: `Adb`, 확장: `vector` (pgvector)
+- PostgreSQL은 따옴표 없는 이름을 소문자로 바꾸므로 실제 이름은 `adb`, `btable`처럼 소문자로 쓴다.
+
+| 테이블 | 역할 (안) | 주요 컬럼 |
+|---|---|---|
+| **Btable** | 상품 마스터 (상품당 1행) | `product_id` PK(`store_id:product_no`), `store_id`, `product_no`, `name`, `category`, `url`, `first_seen_at` |
+| **Ctable** | 수집 스냅샷 (수집할 때마다 가격·리뷰 상태 기록) | `snapshot_id` PK, `product_id` FK→Btable, `run_id`, `price`, `sale_price`, `review_count`, `rating`, `stock_status`, `raw_json` JSONB, `payload_sha256`, `collected_at`, UNIQUE(`product_id`,`payload_sha256`) |
+| **Dtable** | 상품 텍스트 임베딩 (pgvector) | `product_id` FK→Btable, `model_key`, `source_text`, `embedding vector(384)`, PK(`product_id`,`model_key`), HNSW 인덱스(cosine) |
+
+- Btable·Ctable을 나눈 이유: 상품 정보는 잘 바뀌지 않고 가격·리뷰 수는 자주 바뀐다. 나눠 두면 같은 상품을 다시 수집해도 마스터는 그대로 두고 변화만 쌓을 수 있다.
+- Dtable의 384차원은 8교시에서 쓴 E5(`intfloat/multilingual-e5-small`) 기준이다. 모델이 바뀌면 차원도 바뀐다.
+
+## 5. `service/e.py` 설계
+| 함수 | 하는 일 |
+|---|---|
+| `extract(config, run_id, out_dir)` | 진입점. 목록 수집 → 상세 수집 → 원본 저장, 결과 요약을 반환 |
+| `fetch_product_list(target, page)` | 스토어 또는 검색 결과에서 상품 목록(상품번호·URL)을 수집 |
+| `fetch_product_detail(product)` | 상품명·가격·카테고리·리뷰 수 등 상세 정보를 수집 |
+| `save_raw(records, out_dir)` | 가공하지 않은 원본을 `raw.jsonl`로 저장하고 SHA-256 계산 |
+
+- 출력 규약: 레코드마다 `store_id`, `product_no`, `url`, `collected_at`, `raw`(원본 그대로)를 넣는다. 정제는 t.py에서 한다.
+- 안정성: 요청 사이 대기(rate limit), 재시도(최대 3회), 타임아웃, 실패한 상품 목록을 따로 기록한다.
+- E 단계는 **DB에 쓰지 않는다**. 적재는 l.py에서만 한다.
+
+## 6. `main.py` 흐름
+```
+1. 설정 읽기 (.env, 수집 대상) → run_id 생성, outputs/run_<id>/ 생성
+2. [DB 확인]  Adb 연결, vector 확장과 Btable·Ctable·Dtable 존재 확인 → 없으면 중단
+3. [E]  e.extract() → raw.jsonl, 수집 건수
+4. [T]  not_run (보류)
+5. [L]  not_run (보류)
+6. report.json 기록: run_id, 단계별 status, 건수, 원본 해시
+```
+
+## 7. 구현 순서
+1. `sql/01~03` 작성 후 실행 → `\dt`로 테이블 3개, `\dx`로 vector 확장 확인
+2. `service/e.py` 작성 → 상품 몇 개만 수집해서 `raw.jsonl` 확인
+3. `main.py` 작성 → 전체 실행 후 `report.json` 확인 (E=completed, T·L=not_run)
+4. 확정 후 t.py, l.py 단계로 진행
+
+## 8. 수집 방식 검토 (주의)
+- 네이버 스마트스토어 페이지는 `robots.txt`와 이용약관에서 자동 수집을 제한하고, 상품 정보 대부분을 JavaScript로 렌더링한다.
+- 대안: **네이버 쇼핑 검색 Open API**(developers.naver.com)는 공식 경로라서 약관 문제가 없고, 상품명·가격·판매처·카테고리·링크를 JSON으로 준다.
+- 권장: API로 먼저 구현하고, API에 없는 필드가 꼭 필요할 때만 허용 범위 안에서 스크래핑을 검토한다.
+
+## 9. 구현 전에 확인할 것 (프롬프트 6번)
+1. 수집 대상은 무엇인가? (특정 스토어 URL / 검색 키워드 / 카테고리)
+2. 수집 방식은 무엇으로 할까? (네이버 쇼핑 Open API 권장 / 페이지 스크래핑)
+3. Btable·Ctable·Dtable의 역할이 위 안(상품 마스터 / 수집 스냅샷 / 임베딩)과 맞는가?
+4. 임베딩할 텍스트와 모델은? (상품명+카테고리, E5 small 384차원 재사용)
+5. 수집 규모와 주기는? (1회 몇 개, 하루 몇 번)
+6. DB는 8교시 실습과 같은 로컬 PostgreSQL을 쓰는가?
